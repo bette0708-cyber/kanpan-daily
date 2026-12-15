@@ -59,19 +59,40 @@ export default {
     }
   },
 
-  // 準時觸發 GitHub 雲端更新（GitHub 自己的排程常延誤數小時，Cloudflare 的排程很準）。
-  // 時間見 wrangler.toml 的 [triggers]（UTC）。需要金鑰有 Actions「讀寫」權限。
+  // 準時觸發 GitHub 雲端工作（GitHub 自己的排程常延誤數小時，Cloudflare 的排程很準）。
+  // wrangler.toml 設定每 5 分鐘叫醒一次，這裡依「台北時間」與「紐約時間」決定要跑什麼。
+  // 需要金鑰有 Actions「讀寫」權限。
   async scheduled(event, env, ctx) {
-    const backtest = event.cron === "0 1 * * SAT";
-    ctx.waitUntil((async () => {
-      const r = await gh(env, "/actions/workflows/kanpan.yml/dispatches", {
-        method: "POST",
-        body: JSON.stringify({ ref: "main", inputs: { backtest: backtest ? "true" : "false" } }),
+    const jobs = plan(new Date(event.scheduledTime));
+    ctx.waitUntil(Promise.all(jobs.map(async ([wf, inputs]) => {
+      const r = await gh(env, `/actions/workflows/${wf}/dispatches`, {
+        method: "POST", body: JSON.stringify({ ref: "main", inputs }),
       });
-      if (!r.ok) console.log(`觸發 GitHub 更新失敗：${r.status} ${await r.text()}`);
-    })());
+      if (!r.ok) console.log(`觸發 ${wf} 失敗：${r.status} ${await r.text()}`);
+    })));
   },
 };
+
+function clock(date, tz) {
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", {
+    timeZone: tz, weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }).formatToParts(date).map((x) => [x.type, x.value]));
+  const wd = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(p.weekday);
+  return { wd, min: Number(p.hour) * 60 + Number(p.minute) };
+}
+
+// 這個時間點要觸發哪些工作 → [[workflow 檔名, inputs], ...]
+export function plan(date) {
+  const jobs = [];
+  const tw = clock(date, "Asia/Taipei");
+  const ny = clock(date, "America/New_York");
+  const weekday = (c) => c.wd >= 1 && c.wd <= 5;
+  if (weekday(tw) && (tw.min === 7 * 60 + 40 || tw.min === 16 * 60 + 30)) jobs.push(["kanpan.yml", { backtest: "false" }]);
+  if (tw.wd === 6 && tw.min === 9 * 60) jobs.push(["kanpan.yml", { backtest: "true" }]);
+  if (weekday(tw) && tw.min >= 9 * 60 && tw.min <= 13 * 60 + 30 && tw.min % 15 === 0) jobs.push(["radar.yml", { market: "tw" }]);
+  if (weekday(ny) && ny.min >= 9 * 60 + 30 && ny.min <= 16 * 60 && ny.min % 15 === 0) jobs.push(["radar.yml", { market: "us" }]);
+  return jobs;
+}
 
 // ------------------------------------------------------------------ 即時報價
 async function quote(url, origin, ctx) {

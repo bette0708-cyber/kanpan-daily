@@ -23,7 +23,7 @@ permissions:
   id-token: write
 
 concurrency:
-  group: kanpan
+  group: pages-site          # 和盤中雷達共用，避免兩個同時發佈網頁
   cancel-in-progress: false
 
 jobs:
@@ -64,6 +64,9 @@ jobs:
           if [ -f 報告/即時監看.html ]; then cp 報告/即時監看.html site/monitor.html; fi
           if [ -f 報告/自選股.html ]; then cp 報告/自選股.html site/watchlist.html; fi
           touch site/.nojekyll
+          # 保留盤中雷達網頁（雷達的資料不進版本紀錄，從網站上取回最新的）
+          curl -sf "https://bette0708-cyber.github.io/kanpan-daily/radar.json?t=$(date +%s)" -o site/radar.json || true
+          curl -sf "https://bette0708-cyber.github.io/kanpan-daily/radar.html?t=$(date +%s)" -o site/radar.html || true
 
       - name: 存回預測紀錄與快取
         run: |

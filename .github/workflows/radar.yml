@@ -1,0 +1,91 @@
+# 盤中雷達：由 Cloudflare 準時觸發（台股 09:00～13:30、美股美東 09:30～16:00，每 15 分鐘）。
+# 也可以在 GitHub 網頁或 App 上手動按「Run workflow」選 tw 或 us 測試。
+name: 盤中雷達
+
+on:
+  workflow_dispatch:
+    inputs:
+      market:
+        description: "市場：tw 台股、us 美股"
+        type: choice
+        options: [tw, us]
+        default: tw
+      force:
+        description: "測試用：忽略交易時間限制"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages-site          # 和看盤日報共用，避免兩個同時發佈網頁
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    env:
+      KANPAN_SITE: "1"
+      PYTHONIOENCODING: utf-8
+      TZ: Asia/Taipei
+      RADAR_FORCE: ${{ inputs.force && '1' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: 取回上一次掃描的快照（GitHub 快取）
+        uses: actions/cache/restore@v4
+        with:
+          path: 盤中/state
+          key: radar-${{ inputs.market }}-${{ github.run_id }}
+          restore-keys: radar-${{ inputs.market }}-
+
+      - name: 取回網頁上最新的雷達資料（保留另一個市場的內容）
+        run: |
+          mkdir -p site
+          curl -sf "https://bette0708-cyber.github.io/kanpan-daily/radar.json?t=$(date +%s)" -o site/radar.json || true
+
+      - name: 掃描
+        run: python -W ignore 盤中雷達.py ${{ inputs.market }}
+
+      - name: 整理網站
+        run: |
+          mkdir -p site
+          cp 報告/盤中雷達.html site/radar.html
+          cp 報告/radar.json site/radar.json
+          touch site/.nojekyll
+
+      - name: 存回這次的快照（GitHub 快取）
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: 盤中/state
+          key: radar-${{ inputs.market }}-${{ github.run_id }}
+
+      - name: 存回成績與交易紀錄
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add 盤中/*.csv 2>/dev/null || true
+          git diff --cached --quiet || git commit -m "盤中雷達成績 $(date '+%m-%d %H:%M')"
+          for i in 1 2 3; do git pull --rebase --autostash && git push && break; sleep 5; done
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - id: deploy
+        uses: actions/deploy-pages@v4
